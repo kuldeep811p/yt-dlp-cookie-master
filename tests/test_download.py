@@ -4,6 +4,7 @@ No network and no real binaries: urllib is mocked and downloads go to a
 temporary directory.
 """
 
+import hashlib
 import io
 import json
 from unittest import mock
@@ -57,11 +58,16 @@ def _release(*names):
     }
 
 
-class _FakeUrlopen:
-    """Serves the release JSON for the API URL and dummy bytes otherwise."""
+DUMMY = b"#!dummy cookie-jar\n"
+DUMMY_SHA = hashlib.sha256(DUMMY).hexdigest()
 
-    def __init__(self, release):
+
+class _FakeUrlopen:
+    """Serves release JSON, SHA256SUMS, and dummy binary bytes."""
+
+    def __init__(self, release, sums=None):
         self.release = release
+        self.sums = sums
         self.urls = []
 
     def __call__(self, req):
@@ -69,7 +75,15 @@ class _FakeUrlopen:
         self.urls.append(url)
         if url == cm.LATEST_RELEASE_API:
             return io.BytesIO(json.dumps(self.release).encode())
-        return io.BytesIO(b"#!dummy cookie-jar\n")
+        if url.endswith("/SHA256SUMS"):
+            if self.sums is not None:
+                return io.BytesIO(self.sums)
+            lines = "".join(
+                f"{DUMMY_SHA}  {a['name']}\n"
+                for a in self.release["assets"] if a["name"] != "SHA256SUMS"
+            )
+            return io.BytesIO(lines.encode())
+        return io.BytesIO(DUMMY)
 
 
 @pytest.fixture
@@ -85,6 +99,7 @@ def test_download_picks_matching_asset_from_github(scratch_bin, monkeypatch):
         "cookie-grabber-chrome.zip",
         "cookie-jar-linux-x86_64",
         "cookie-jar-macos-aarch64",
+        "SHA256SUMS",
     ))
     monkeypatch.setattr(cm.urllib.request, "urlopen", fake)
 
@@ -92,6 +107,7 @@ def test_download_picks_matching_asset_from_github(scratch_bin, monkeypatch):
 
     assert fake.urls == [
         cm.LATEST_RELEASE_API,
+        "https://example.com/download/SHA256SUMS",
         "https://example.com/download/cookie-jar-linux-x86_64",
     ]
     assert "github.com" in cm.LATEST_RELEASE_API
@@ -123,3 +139,34 @@ def test_binary_on_path_beats_downloaded_copy(scratch_bin, monkeypatch):
 
     monkeypatch.setattr(cm.shutil, "which", lambda name: None)
     assert cm._find_binary() == str(scratch_bin / "cookie-jar")
+
+
+def test_download_checksum_mismatch_discards_and_raises(scratch_bin, monkeypatch):
+    fake = _FakeUrlopen(
+        _release("cookie-jar-linux-x86_64", "SHA256SUMS"),
+        sums=b"0" * 64 + b"  cookie-jar-linux-x86_64\n",
+    )
+    monkeypatch.setattr(cm.urllib.request, "urlopen", fake)
+    with pytest.raises(RuntimeError, match="Checksum mismatch"):
+        cm._download_binary(mock.Mock())
+    assert not (scratch_bin / "cookie-jar").exists()
+
+
+def test_download_missing_sha256sums_fails_closed(scratch_bin, monkeypatch):
+    fake = _FakeUrlopen(_release("cookie-jar-linux-x86_64"))
+    monkeypatch.setattr(cm.urllib.request, "urlopen", fake)
+    with pytest.raises(RuntimeError, match="no SHA256SUMS"):
+        cm._download_binary(mock.Mock())
+    assert fake.urls == [cm.LATEST_RELEASE_API]
+    assert not (scratch_bin / "cookie-jar").exists()
+
+
+def test_download_missing_checksum_entry_fails_closed(scratch_bin, monkeypatch):
+    fake = _FakeUrlopen(
+        _release("cookie-jar-linux-x86_64", "SHA256SUMS"),
+        sums=(DUMMY_SHA + "  cookie-jar-macos-aarch64\n").encode(),
+    )
+    monkeypatch.setattr(cm.urllib.request, "urlopen", fake)
+    with pytest.raises(RuntimeError, match="No checksum entry"):
+        cm._download_binary(mock.Mock())
+    assert not (scratch_bin / "cookie-jar").exists()

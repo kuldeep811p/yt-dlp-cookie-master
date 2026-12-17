@@ -12,6 +12,7 @@ Or explicitly with a one-off profile:
 from __future__ import annotations
 
 import getpass
+import hashlib
 import json
 import os
 import platform
@@ -130,15 +131,46 @@ def _download_binary(logger) -> str:
             f"Install it manually and put it on PATH: {RELEASES_PAGE}"
         )
 
+    # Fail closed: only install a binary whose SHA-256 matches the
+    # SHA256SUMS published with the same release.
+    sums_asset = next((a for a in assets if a.get("name") == "SHA256SUMS"), None)
+    if not sums_asset:
+        raise RuntimeError(
+            f"Release {release.get('tag_name', '?')} has no SHA256SUMS; "
+            f"refusing to install an unverified binary.\n"
+            f"Install cookie-jar manually and put it on PATH: {RELEASES_PAGE}"
+        )
+    with urllib.request.urlopen(sums_asset["browser_download_url"]) as r:
+        sums_text = r.read().decode("utf-8", "replace")
+    expected = None
+    for line in sums_text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == binary_name:
+            expected = parts[0].lower()
+            break
+    if not expected:
+        raise RuntimeError(
+            f"No checksum entry for '{binary_name}' in SHA256SUMS; "
+            f"refusing to install an unverified binary.\n"
+            f"Install cookie-jar manually and put it on PATH: {RELEASES_PAGE}"
+        )
+
     download_url = asset["browser_download_url"]
     logger.info(f"[CookieMaster] Downloading {asset['name']}…")
-
-    BINARY_DIR.mkdir(parents=True, exist_ok=True)
-    dest = _binary_path()
 
     with urllib.request.urlopen(download_url) as r:
         data = r.read()
 
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        raise RuntimeError(
+            f"Checksum mismatch for {binary_name}: expected {expected}, "
+            f"got {actual}. Downloaded file discarded; refusing to install."
+        )
+    logger.info("[CookieMaster] Checksum verified.")
+
+    BINARY_DIR.mkdir(parents=True, exist_ok=True)
+    dest = _binary_path()
     dest.write_bytes(data)
 
     # Make executable on Unix
