@@ -12,7 +12,6 @@ Or explicitly with a one-off profile:
 from __future__ import annotations
 
 import getpass
-import io
 import json
 import os
 import platform
@@ -22,7 +21,6 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
-import zipfile
 from pathlib import Path
 from typing import Optional
 
@@ -34,11 +32,23 @@ PLUGIN_NAME = "CookieMaster"
 CONFIG_FILE = Path.home() / ".config" / "yt-dlp" / "cookie-master.json"
 BINARY_DIR  = Path.home() / ".local" / "share" / "cookie-master"
 
-# Platform → binary name inside the release zip
-PLATFORM_BINARY = {
-    "linux":  "cookie-jar-linux",
-    "darwin": "cookie-jar-macos",
-    "win32":  "cookie-jar-windows.exe",
+RELEASES_PAGE = "https://github.com/snowfox-rubait/cookie-master/releases"
+LATEST_RELEASE_API = (
+    "https://api.github.com/repos/snowfox-rubait/cookie-master/releases/latest"
+)
+
+# (sys.platform, normalised machine) → release asset name
+RELEASE_ASSETS = {
+    ("linux", "x86_64"):  "cookie-jar-linux-x86_64",
+    ("darwin", "x86_64"): "cookie-jar-macos-x86_64",
+    ("darwin", "aarch64"): "cookie-jar-macos-aarch64",
+    ("win32", "x86_64"):  "cookie-jar-windows-x86_64.exe",
+}
+
+# platform.machine() spellings → the arch names used in asset names
+_MACHINE_ALIASES = {
+    "x86_64": "x86_64", "amd64": "x86_64", "x64": "x86_64",
+    "aarch64": "aarch64", "arm64": "aarch64",
 }
 
 # ── Config helpers ─────────────────────────────────────────────────────────────
@@ -78,37 +88,46 @@ def _find_binary() -> str:
         return str(local)
     return None
 
+def _asset_name(plat: Optional[str] = None, machine: Optional[str] = None) -> str:
+    """Return the cookie-jar release asset name for a platform + CPU arch.
+
+    Defaults to the running interpreter's ``sys.platform`` and
+    ``platform.machine()``. Raises RuntimeError when no prebuilt binary
+    exists for the combination.
+    """
+    plat = plat or sys.platform
+    machine = machine if machine is not None else platform.machine()
+    arch = _MACHINE_ALIASES.get(machine.lower(), machine.lower())
+    name = RELEASE_ASSETS.get((plat, arch))
+    if not name:
+        raise RuntimeError(
+            f"No prebuilt cookie-jar for {plat}/{machine or 'unknown arch'}. "
+            f"Install it manually and put it on PATH: {RELEASES_PAGE}"
+        )
+    return name
+
 def _download_binary(logger) -> str:
     """Download the pre-compiled cookie-jar binary for this platform."""
-    plat = sys.platform  # linux, darwin, win32
-    binary_name = PLATFORM_BINARY.get(plat)
-    if not binary_name:
-        raise RuntimeError(f"Unsupported platform: {plat}")
+    binary_name = _asset_name()
 
-    logger.info(f"[CookieMaster] Fetching latest release info from Codeberg…")
+    logger.info("[CookieMaster] Fetching latest cookie-jar release info from GitHub…")
 
-    # Use Codeberg releases API
-    release_url = "https://codeberg.org/api/v1/repos/snowfox-rubait-96/cookie-master/releases?limit=1"
-    with urllib.request.urlopen(release_url) as r:
-        releases = json.loads(r.read())
+    req = urllib.request.Request(
+        LATEST_RELEASE_API,
+        headers={"Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(req) as r:
+        release = json.loads(r.read())
 
-    if not releases:
-        raise RuntimeError("No releases found on Codeberg.")
-
-    assets = releases[0].get("assets", [])
-    asset = next((a for a in assets if a["name"] == binary_name), None)
+    assets = release.get("assets", [])
+    asset = next((a for a in assets if a.get("name") == binary_name), None)
 
     if not asset:
-        # Try zip fallback
-        zip_name = f"cookie-jar-{plat}.zip"
-        asset = next((a for a in assets if a["name"] == zip_name), None)
-
-    if not asset:
-        available = [a["name"] for a in assets]
+        available = [a.get("name") for a in assets]
         raise RuntimeError(
-            f"No binary for '{binary_name}' in latest release.\n"
+            f"No asset '{binary_name}' in release {release.get('tag_name', '?')}.\n"
             f"Available assets: {available}\n"
-            f"Build from source: https://codeberg.org/snowfox-rubait-96/cookie-master"
+            f"Install it manually and put it on PATH: {RELEASES_PAGE}"
         )
 
     download_url = asset["browser_download_url"]
@@ -120,18 +139,7 @@ def _download_binary(logger) -> str:
     with urllib.request.urlopen(download_url) as r:
         data = r.read()
 
-    # If it's a zip, extract the binary
-    if asset["name"].endswith(".zip"):
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            inner = next(
-                (n for n in zf.namelist() if "cookie-jar" in n and not n.endswith("/")),
-                None
-            )
-            if not inner:
-                raise RuntimeError("Could not find cookie-jar binary inside zip.")
-            dest.write_bytes(zf.read(inner))
-    else:
-        dest.write_bytes(data)
+    dest.write_bytes(data)
 
     # Make executable on Unix
     if sys.platform != "win32":
@@ -212,7 +220,7 @@ class CookieMasterPP(PostProcessor):
             print(
                 "\n[CookieMaster] cookie-jar binary not found. Downloading…\n"
                 "  (To skip auto-download, install manually from:\n"
-                "   https://codeberg.org/snowfox-rubait-96/cookie-master)\n"
+                f"   {RELEASES_PAGE})\n"
             )
             try:
                 binary = _download_binary(self._downloader)

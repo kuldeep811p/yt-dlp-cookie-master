@@ -2,7 +2,7 @@
 
 **Use your logged-in cookies with yt-dlp without a plaintext `cookies.txt` sitting on disk** — this yt-dlp plugin calls [Cookie Master](https://github.com/snowfox-rubait/cookie-master)'s `cookie-jar use`, decrypts your age-encrypted cookies in memory only, and injects them into yt-dlp. You run `yt-dlp` exactly as always. For yt-dlp users who need authenticated downloads but don't want session cookies in a readable file.
 
-**Status:** personal project, version 0.1.0, MIT licensed, Python 3.8+. **Not on PyPI yet** — install from GitHub (below). Also note: the plugin's first-run auto-download of the `cookie-jar` binary currently points at stale Codeberg release assets and will fail; install `cookie-jar` manually and put it on `PATH` for now ([issue #1](https://github.com/snowfox-rubait/yt-dlp-cookie-master/issues/1)). You also need the Cookie Master extension + `cookie-jar init` already done.
+**Status:** personal project, version 0.1.0, MIT licensed, Python 3.8+. **Not on PyPI yet** — install from GitHub (below). If `cookie-jar` is not on your `PATH`, the plugin downloads the matching prebuilt binary from the latest cookie-master GitHub release on first use. You also need the Cookie Master extension + `cookie-jar init` already done.
 
 > **Never share real cookies, age private keys/identities, auth tokens, passwords, or encrypted bundles** — not in issues, PRs, screenshots, or chat. Anyone with your cookies has your sessions. Use dummy data (`example.com`, throwaway keys) for reports and demos.
 
@@ -49,7 +49,8 @@ The plugin is **not on PyPI yet**; install it from GitHub:
 pip install "git+https://github.com/snowfox-rubait/yt-dlp-cookie-master"
 ```
 
-You also need the `cookie-jar` binary on your `PATH`. Download it from the
+The plugin needs the `cookie-jar` binary. A `cookie-jar` on your `PATH` is
+always used first. Download it from the
 [cookie-master releases](https://github.com/snowfox-rubait/cookie-master/releases)
 or build it from source:
 
@@ -59,10 +60,10 @@ cd cookie-master/cookie-jar && cargo build --release
 sudo cp target/release/cookie-jar /usr/local/bin/
 ```
 
-> Known issue: the plugin can try to auto-download `cookie-jar` on first use,
-> but that code still points at stale Codeberg release assets whose names no
-> longer match current releases, so it will fail. Manual install above is the
-> supported path until [issue #1](https://github.com/snowfox-rubait/yt-dlp-cookie-master/issues/1) is fixed.
+If no `cookie-jar` is on `PATH`, the plugin downloads the asset for your
+platform from the latest release into `~/.local/share/cookie-master/` on first
+use. Prebuilt binaries exist for Linux x86_64, macOS x86_64 and Apple Silicon
+(aarch64), and Windows x86_64; anything else needs the manual install above.
 
 ## First use
 
